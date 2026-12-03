@@ -72,14 +72,13 @@ export function DataTable({ table }: { table: TableData }) {
 }
 
 export function NumberField({
-  label, value, onChange, min, max, step, digits, help,
+  label, value, onChange, min, max, digits, help,
 }: {
   label: string;
   value: number;
   onChange: (value: number) => void;
   min?: number;
   max?: number;
-  step?: number;
   digits?: number;
   help?: string;
 }) {
@@ -99,7 +98,7 @@ export function NumberField({
         inputMode="decimal"
         min={min}
         max={max}
-        step={step}
+        step="any"
         value={text}
         onFocus={() => { focused.current = true; }}
         onBlur={() => {

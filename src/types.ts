@@ -41,12 +41,14 @@ export type Bootstrap = {
   products: { value: string; label: string }[];
   empty_hint: string;
   assumptions_note: string;
+  usd_inr: number;
+  default_country: "us" | "in";
 };
 
 export type Estimate = {
   low: number;
   high: number;
-  value: number;
+  value: number | null;
   span: string;
   play_text: string;
   ai_text: string;

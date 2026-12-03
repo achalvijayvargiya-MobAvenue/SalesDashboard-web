@@ -1,19 +1,20 @@
 import { useEffect, useState } from "react";
 import { isAbort, postJSON } from "../api";
+import type { Country } from "../currency";
 import type { ConfigOut, DealIn } from "../types";
 import { DataTable } from "./widgets";
 
-export function ConfigPanel({ deal }: { deal: DealIn }) {
+export function ConfigPanel({ deal, country }: { deal: DealIn; country: Country }) {
   const [config, setConfig] = useState<ConfigOut | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
-    postJSON<ConfigOut>("/api/config", deal, controller.signal).then(setConfig).catch((reason: unknown) => {
+    postJSON<ConfigOut>("/api/config", { ...deal, country }, controller.signal).then(setConfig).catch((reason: unknown) => {
       if (!isAbort(reason)) setError(reason instanceof Error ? reason.message : "Could not load config.");
     });
     return () => controller.abort();
-  }, [deal]);
+  }, [deal, country]);
 
   if (error) return <p className="callout error">{error}</p>;
   if (!config) return <p className="note">Loading configuration…</p>;

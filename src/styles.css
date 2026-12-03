@@ -79,6 +79,7 @@ button {
   padding: 0.45rem 0.85rem; margin: 0.15rem 0.35rem 0.15rem 0;
 }
 button.primary { background: var(--orange); color: var(--orange-ink); border-color: transparent; font-weight: 650; }
+.note button { margin-left: 0.65rem; vertical-align: baseline; }
 button:disabled { opacity: 0.65; cursor: progress; }
 .assumptions, .volume, .side-note details {
   border: 1px solid var(--line); border-radius: 12px; padding: 0.4rem 0.75rem 0.2rem; background: rgba(255, 255, 255, 0.02);
@@ -189,6 +190,8 @@ a.signin {
 }
 a.signin .google-g { width: 18px; height: 18px; flex-shrink: 0; display: block; }
 .top .account { margin-left: auto; display: flex; align-items: center; gap: 0.75rem; color: var(--muted); font-size: 0.85rem; }
+.top .country { display: flex; align-items: center; gap: 0.4rem; margin: 0; }
+.top .country select { width: auto; min-width: 6.5rem; padding: 0.35rem 0.6rem; }
 
 @media (max-width: 960px) {
   .workspace { grid-template-columns: 1fr; }

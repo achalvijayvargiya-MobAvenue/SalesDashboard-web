@@ -5,9 +5,15 @@ import { Comparison } from "./components/Comparison";
 import { ConfigPanel } from "./components/ConfigPanel";
 import { DealSetup } from "./components/DealSetup";
 import { Callout, DataTable, MetricGrid } from "./components/widgets";
+import type { Country } from "./currency";
 import type { Bootstrap, BriefView, ComparisonOut, DealIn, DealOut, LookupOk, LookupOut } from "./types";
 
 type Account = { email: string; name: string };
+
+function storedCountry(): Country {
+  const saved = localStorage.getItem("sales-country");
+  return saved === "us" ? "us" : "in";
+}
 
 const AUTH_ERRORS: Record<string, string> = {
   domain: "That Google account is not a @mobavenue.com account.",
@@ -45,9 +51,13 @@ export default function App() {
   const [briefError, setBriefError] = useState<string | null>(null);
   const [briefBusy, setBriefBusy] = useState(false);
   const [tab, setTab] = useState<"deal" | "config">("deal");
+  const [country, setCountry] = useState<Country>(storedCountry);
   const applied = useRef(new Set<string>());
   const lookupSeq = useRef(0);
   const inFlightUrl = useRef<string | null>(null);
+  const workAbort = useRef<AbortController | null>(null);
+  const activeUrlRef = useRef("");
+  const countryReady = useRef(false);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -97,7 +107,7 @@ export default function App() {
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       const body = { ...dealIn, known_bundle_id: lookup?.known_bundle_id ?? null };
-      postJSON<DealOut>("/api/deal", body, controller.signal)
+      postJSON<DealOut>("/api/deal", { ...body, country }, controller.signal)
         .then((next) => {
           setDeal(next);
           setDealError(null);
@@ -108,7 +118,7 @@ export default function App() {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [dealIn, lookup]);
+  }, [dealIn, lookup, country]);
 
   useEffect(() => {
     if (!dealIn || !category) {
@@ -117,7 +127,7 @@ export default function App() {
     }
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      postJSON<ComparisonOut>("/api/comparison", { ...dealIn, category, verticals, products }, controller.signal)
+      postJSON<ComparisonOut>("/api/comparison", { ...dealIn, category, verticals, products, country }, controller.signal)
         .then(setComparison)
         .catch((reason: unknown) => {
           if (reason instanceof AuthRequired) setAccount(null);
@@ -128,10 +138,27 @@ export default function App() {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [dealIn, category, verticals, products]);
+  }, [dealIn, category, verticals, products, country]);
 
-  async function generateBrief(target: LookupOk, organic: number, sourceUrl: string) {
+  function beginWork(): AbortSignal {
+    workAbort.current?.abort();
+    const controller = new AbortController();
+    workAbort.current = controller;
+    return controller.signal;
+  }
+
+  function cancelWork() {
+    lookupSeq.current += 1;
+    workAbort.current?.abort();
+    workAbort.current = null;
+    inFlightUrl.current = null;
+    setLookupBusy(false);
+    setBriefBusy(false);
+  }
+
+  async function generateBrief(target: LookupOk, organic: number, sourceUrl: string, signal?: AbortSignal) {
     if (!dealIn) return;
+    const active = signal ?? beginWork();
     setBriefBusy(true);
     setBriefError(null);
     try {
@@ -143,17 +170,20 @@ export default function App() {
         category: target.app.category,
         verticals,
         products,
-      });
+        country,
+      }, active);
+      if (active.aborted) return;
       setBrief(record);
     } catch (reason: unknown) {
+      if (active.aborted || isAbort(reason)) return;
       if (reason instanceof AuthRequired) setAccount(null);
       else setBriefError(reason instanceof Error ? reason.message : "The sales brief failed.");
     } finally {
-      setBriefBusy(false);
+      if (!active.aborted) setBriefBusy(false);
     }
   }
 
-  async function runLookup(nextUrl: string) {
+  async function runLookup(nextUrl: string, force = false) {
     const trimmed = nextUrl.trim();
     if (!trimmed) {
       if (!activeUrl && !lookup && !lookupError) return;
@@ -165,15 +195,16 @@ export default function App() {
       setManualCategory("");
       return;
     }
-    if (inFlightUrl.current === trimmed) return;
-    if (trimmed === activeUrl && lookup) return;
+    if (!force && inFlightUrl.current === trimmed) return;
+    if (!force && trimmed === activeUrl && lookup) return;
     inFlightUrl.current = trimmed;
     const seq = ++lookupSeq.current;
+    const signal = beginWork();
     setLookupBusy(true);
     setLookupError(null);
     try {
-      const result = await postJSON<LookupOut>("/api/lookup", { url: trimmed });
-      if (seq !== lookupSeq.current) return;
+      const result = await postJSON<LookupOut>("/api/lookup", { url: trimmed, country }, signal);
+      if (seq !== lookupSeq.current || signal.aborted) return;
       if (!result.ok) {
         setLookup(null);
         setLookupError(result.error);
@@ -187,43 +218,66 @@ export default function App() {
       setActiveUrl(trimmed);
       setBrief(null);
       setBriefError(null);
+      const appliedKey = `${country}:${result.app.app_id}`;
       let organic = dealIn?.organic_installs_per_day ?? result.estimate?.value ?? 0;
-      if (result.estimate && !applied.current.has(result.app.app_id)) {
+      if (result.estimate?.value != null && !applied.current.has(appliedKey)) {
         organic = result.estimate.value;
-        applied.current.add(result.app.app_id);
+        applied.current.add(appliedKey);
         setDealIn((current) => current && { ...current, organic_installs_per_day: organic });
       }
-      const saved = await getJSON<{ record: BriefView | null }>(`/api/brief/${encodeURIComponent(result.app.app_id)}`);
-      if (seq !== lookupSeq.current) return;
+      const saved = await getJSON<{ record: BriefView | null }>(
+        `/api/brief/${encodeURIComponent(result.app.app_id)}?country=${country}`, signal);
+      if (seq !== lookupSeq.current || signal.aborted) return;
       if (saved.record) setBrief(saved.record);
-      else if (boot?.auto_generate_brief) await generateBrief(result, organic, trimmed);
+      else if (boot?.auto_generate_brief) await generateBrief(result, organic, trimmed, signal);
     } catch (reason: unknown) {
+      if (signal.aborted || isAbort(reason)) return;
       if (reason instanceof AuthRequired) setAccount(null);
       else if (seq === lookupSeq.current) setLookupError(reason instanceof Error ? reason.message : "Lookup failed.");
     } finally {
-      if (inFlightUrl.current === trimmed) inFlightUrl.current = null;
+      if (inFlightUrl.current === trimmed && seq === lookupSeq.current) inFlightUrl.current = null;
       if (seq === lookupSeq.current) setLookupBusy(false);
     }
   }
 
   async function refreshEstimate() {
     if (!activeUrl || !lookup) return;
+    const signal = beginWork();
     setLookupBusy(true);
     try {
-      const result = await postJSON<LookupOut>("/api/estimate/refresh", { url: activeUrl });
+      const result = await postJSON<LookupOut>("/api/estimate/refresh", { url: activeUrl, country }, signal);
+      if (signal.aborted) return;
       if (!result.ok) return;
       setLookup(result);
       if (result.apply_organic != null) {
-        applied.current.add(result.app.app_id);
+        applied.current.add(`${country}:${result.app.app_id}`);
         setDealIn((current) => current && { ...current, organic_installs_per_day: result.apply_organic as number });
       }
     } catch (reason: unknown) {
+      if (signal.aborted || isAbort(reason)) return;
       if (reason instanceof AuthRequired) setAccount(null);
       else setLookupError(reason instanceof Error ? reason.message : "Could not refresh the estimate.");
     } finally {
-      setLookupBusy(false);
+      if (!signal.aborted) setLookupBusy(false);
     }
   }
+
+  useEffect(() => {
+    localStorage.setItem("sales-country", country);
+    activeUrlRef.current = activeUrl;
+  }, [country, activeUrl]);
+
+  useEffect(() => {
+    if (!countryReady.current) {
+      countryReady.current = true;
+      return;
+    }
+    postJSON("/api/activity", { action: "country_change", country }).catch((reason: unknown) => {
+      if (reason instanceof AuthRequired) setAccount(null);
+    });
+    const current = activeUrlRef.current;
+    if (current) void runLookup(current, true);
+  }, [country]);
 
   if (!authReady) return <main className="boot-error"><p>Loading Sales Planner…</p></main>;
   if (!account) {
@@ -260,6 +314,13 @@ export default function App() {
           <p>Deal pricing · CTA / VTA split · Client benchmarks</p>
         </div>
         <div className="account">
+          <label className="country">
+            <span>Country</span>
+            <select value={country} aria-label="Country" onChange={(event) => setCountry(event.target.value as Country)}>
+              <option value="in">India</option>
+              <option value="us">USA</option>
+            </select>
+          </label>
           <span>{account.email}</span>
           <button type="button" onClick={signOut}>Sign out</button>
         </div>
@@ -269,10 +330,13 @@ export default function App() {
           <DealSetup
             deal={dealIn}
             onDeal={setDealIn}
+            country={country}
+            usdInr={boot.usd_inr}
             url={url}
             onUrl={setUrl}
             onLookup={runLookup}
-            lookupBusy={lookupBusy}
+            lookupBusy={lookupBusy || briefBusy}
+            onCancel={cancelWork}
             lookup={lookup}
             onUseOrganic={(value) => setDealIn({ ...dealIn, organic_installs_per_day: value })}
             onRefresh={refreshEstimate}
@@ -285,9 +349,14 @@ export default function App() {
               <button type="button" role="tab" aria-selected={tab === "config"} className={tab === "config" ? "on" : ""} onClick={() => setTab("config")}>Config</button>
             </div>
           ) : null}
-          {tab === "config" && boot.show_config_tab ? <ConfigPanel deal={dealIn} /> : (
+          {tab === "config" && boot.show_config_tab ? <ConfigPanel deal={dealIn} country={country} /> : (
             <>
-              {lookupBusy ? <p className="note">Fetching store details… If this app is not in our data, researching installs per day can take a minute.</p> : null}
+              {lookupBusy && !briefBusy ? (
+                <p className="note">
+                  Fetching store details… If this app is not in our data, researching installs per day can take a minute.
+                  <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={cancelWork}>Cancel</button>
+                </p>
+              ) : null}
               {lookupError ? (
                 <>
                   <Callout level="error" text={lookupError} />
@@ -357,6 +426,7 @@ export default function App() {
                   error={briefError}
                   busy={briefBusy}
                   auto={boot.auto_generate_brief}
+                  onCancel={cancelWork}
                   onGenerate={() => generateBrief(lookup, dealIn.organic_installs_per_day, activeUrl)}
                 />
               ) : null}

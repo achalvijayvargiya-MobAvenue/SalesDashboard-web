@@ -4,18 +4,22 @@ import type { BriefView } from "../types";
 import { Callout } from "./widgets";
 
 export function BriefPanel({
-  brief, error, busy, auto, onGenerate,
+  brief, error, busy, auto, onGenerate, onCancel,
 }: {
   brief: BriefView | null;
   error: string | null;
   busy: boolean;
   auto: boolean;
   onGenerate: () => void;
+  onCancel: () => void;
 }) {
+  const cancel = (
+    <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={onCancel}>Cancel</button>
+  );
   return (
     <section>
       <h2>Sales brief</h2>
-      {busy && !brief ? <p className="note">Researching the company on the web for the sales brief... this can take a minute.</p> : null}
+      {busy && !brief ? <p className="note">Researching the company on the web for the sales brief... this can take a minute. {cancel}</p> : null}
       {error ? <Callout level="error" text={error} /> : null}
       {!brief && !busy && error ? <button type="button" className="primary" onClick={onGenerate}>Retry sales brief</button> : null}
       {!brief && !busy && !error && !auto ? <button type="button" className="primary" onClick={onGenerate}>Generate sales brief</button> : null}
@@ -23,6 +27,7 @@ export function BriefPanel({
         <>
           <p className="note">{brief.caption}</p>
           <button type="button" onClick={onGenerate} disabled={busy}>{busy ? "Regenerating…" : "Regenerate"}</button>
+          {busy ? cancel : null}
           {brief.highlight ? (
             <Callout level={brief.highlight.below_required ? "warning" : "success"} text={brief.highlight.text} strong />
           ) : null}
